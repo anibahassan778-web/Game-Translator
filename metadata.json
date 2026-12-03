@@ -1,0 +1,6 @@
+{
+  "name": "Game Translator",
+  "description": "Ultra-lightweight real-time English-to-Arabic floating overlay translator for Android games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
