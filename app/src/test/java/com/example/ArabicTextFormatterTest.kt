@@ -1,8 +1,11 @@
 package com.example
 
 import com.example.data.translation.ArabicTextFormatter
+import com.example.data.translation.LanguageCatalog
 import com.example.model.PerformanceMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +27,39 @@ class ArabicTextFormatterTest {
         assertTrue(formatted.startsWith("\u200F") || formatted.startsWith("\u2067"))
         assertTrue(formatted.contains("\u2066X\u2069"))
         assertTrue(formatted.contains("\u2066+50 HP\u2069"))
+    }
+
+    @Test
+    fun formatForDisplay_keepsLtrTextCleanWithoutRtlMarkers() {
+        val formattedFr = ArabicTextFormatter.formatForDisplay("  Appuyez   sur [X]  ", "fr")
+        assertEquals("Appuyez sur [X]", formattedFr)
+        assertFalse(formattedFr.contains("\u200F"))
+    }
+
+    @Test
+    fun rtlLanguageDetection_handlesRtlAndLtrCodes() {
+        assertTrue(ArabicTextFormatter.isRtlLanguage("ar"))
+        assertTrue(ArabicTextFormatter.isRtlLanguage("fa-IR"))
+        assertTrue(ArabicTextFormatter.isRtlLanguage("ur"))
+        assertTrue(ArabicTextFormatter.isRtlLanguage("he"))
+        assertFalse(ArabicTextFormatter.isRtlLanguage("en"))
+        assertFalse(ArabicTextFormatter.isRtlLanguage("ja"))
+    }
+
+    @Test
+    fun languageCatalog_normalizesAndExposesFullMultilingualSet() {
+        assertEquals("zh", LanguageCatalog.normalizeLangCode("zh-CN"))
+        assertEquals("he", LanguageCatalog.normalizeLangCode("iw"))
+        assertEquals("en", LanguageCatalog.normalizeLangCode("en_US"))
+        assertEquals("auto", LanguageCatalog.normalizeLangCode("AUTO"))
+
+        val all = LanguageCatalog.getAll()
+        assertTrue(all.size >= 50)
+
+        val arabic = LanguageCatalog.findByCode("ar")
+        assertNotNull(arabic)
+        assertTrue(arabic!!.isRtl)
+        assertTrue(arabic.supportsOfflineNeural)
     }
 
     @Test

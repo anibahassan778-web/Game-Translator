@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Storage
@@ -50,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -64,6 +67,7 @@ import com.example.core.configureAppCheck
 import com.example.ui.MainViewModel
 import com.example.ui.screens.GamePickerScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.OfflineLanguagesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TranslationMemoryScreen
 import com.example.ui.theme.GameTranslatorTheme
@@ -71,6 +75,7 @@ import kotlinx.coroutines.launch
 
 private const val ROUTE_HOME = "home"
 private const val ROUTE_GAMES = "games"
+private const val ROUTE_OFFLINE = "offline"
 private const val ROUTE_MEMORY = "memory"
 private const val ROUTE_SETTINGS = "settings"
 
@@ -82,8 +87,9 @@ private data class NavDestination(
 )
 
 private val destinations = listOf(
-    NavDestination(ROUTE_HOME, "Translator", Icons.Rounded.Translate, Icons.Outlined.Translate),
+    NavDestination(ROUTE_HOME, "Translate", Icons.Rounded.Translate, Icons.Outlined.Translate),
     NavDestination(ROUTE_GAMES, "Games", Icons.Rounded.SportsEsports, Icons.Outlined.SportsEsports),
+    NavDestination(ROUTE_OFFLINE, "Offline", Icons.Rounded.DownloadForOffline, Icons.Outlined.DownloadForOffline),
     NavDestination(ROUTE_MEMORY, "Memory", Icons.Rounded.Storage, Icons.Outlined.Storage),
     NavDestination(ROUTE_SETTINGS, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
 )
@@ -114,6 +120,15 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val metrics by viewModel.sessionMetrics.collectAsStateWithLifecycle()
+    val languages by viewModel.languages.collectAsStateWithLifecycle()
+    val neuralModelStates by viewModel.neuralModelStates.collectAsStateWithLifecycle()
+    val argosPackages by viewModel.argosPackages.collectAsStateWithLifecycle()
+    val isRefreshingArgos by viewModel.isRefreshingArgos.collectAsStateWithLifecycle()
+    val argosIndexError by viewModel.argosIndexError.collectAsStateWithLifecycle()
+    val availableStorageMb by viewModel.availableStorageMb.collectAsStateWithLifecycle()
+    val installedModelsMb by viewModel.installedModelsMb.collectAsStateWithLifecycle()
+    val offlineActionMessage by viewModel.offlineActionMessage.collectAsStateWithLifecycle()
+
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
     val memoryEntries by viewModel.memoryEntries.collectAsStateWithLifecycle()
@@ -125,12 +140,13 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
     var hasNotificationPermission by remember { mutableStateOf(viewModel.hasNotificationPermission()) }
     var pendingCaptureStart by remember { mutableStateOf(false) }
 
-    // Refresh permission state when returning from system Overlay Settings
+    // Refresh permission and storage states when returning to app
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = viewModel.hasOverlayPermission()
                 hasNotificationPermission = viewModel.hasNotificationPermission()
+                viewModel.refreshOfflineModelsAndStorage()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -195,6 +211,16 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
         mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
+    fun navigateTopLevel(route: String) {
+        if (navController.currentBackStackEntry?.destination?.route != route) {
+            navController.navigate(route) {
+                popUpTo(ROUTE_HOME) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_HOME
 
@@ -216,22 +242,20 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
                             val selected = currentRoute == dest.route
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = {
-                                    if (currentRoute != dest.route) {
-                                        navController.navigate(dest.route) {
-                                            popUpTo(ROUTE_HOME) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
+                                onClick = { navigateTopLevel(dest.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                         contentDescription = dest.label
                                     )
                                 },
-                                label = { Text(dest.label) },
+                                label = {
+                                    Text(
+                                        text = dest.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${dest.route}")
                             )
                         }
@@ -250,15 +274,7 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
                             val selected = currentRoute == dest.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = {
-                                    if (currentRoute != dest.route) {
-                                        navController.navigate(dest.route) {
-                                            popUpTo(ROUTE_HOME) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
+                                onClick = { navigateTopLevel(dest.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -281,21 +297,26 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
                         HomeScreen(
                             settings = settings,
                             metrics = metrics,
+                            languages = languages,
+                            neuralModelStates = neuralModelStates,
                             selectedGameIcon = selectedGameIcon,
                             selectedGameCachedCount = selectedGameCachedCount,
                             hasOverlayPermission = hasOverlayPermission,
+                            deviceRamGb = viewModel.deviceRamGb,
                             liveTestState = liveTestState,
-                            onSelectGameClick = {
-                                navController.navigate(ROUTE_GAMES) {
-                                    launchSingleTop = true
-                                }
-                            },
+                            onSelectGameClick = { navigateTopLevel(ROUTE_GAMES) },
                             onRequestOverlayPermission = { requestOverlaySettings() },
+                            onLanguagePairSelected = { src, tgt -> viewModel.setLanguagePair(src, tgt) },
+                            onSwapLanguages = { viewModel.swapLanguages() },
+                            onProviderSelected = { viewModel.setPreferredProvider(it) },
+                            onOpenOfflineManagerClick = { navigateTopLevel(ROUTE_OFFLINE) },
+                            onPresetSelected = { viewModel.applyPreset(it) },
                             onStartTranslationClick = { launchCaptureFlow(fallbackOnly = false) },
                             onStartFallbackOnlyClick = { launchCaptureFlow(fallbackOnly = true) },
                             onStopTranslationClick = { viewModel.stopTranslationService() },
                             onTogglePauseClick = { viewModel.toggleOverlayPause() },
                             onToggleVisibilityClick = { viewModel.toggleOverlayVisibility() },
+                            onForceScanClick = { viewModel.forceOverlayScan() },
                             onPerformanceModeSelected = { viewModel.setPerformanceMode(it) },
                             onRunTestTranslation = { viewModel.runTestTranslation(it) }
                         )
@@ -315,10 +336,35 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
                         )
                     }
 
+                    composable(ROUTE_OFFLINE) {
+                        OfflineLanguagesScreen(
+                            languages = languages,
+                            neuralModelStates = neuralModelStates,
+                            argosPackages = argosPackages,
+                            isRefreshingArgos = isRefreshingArgos,
+                            argosIndexError = argosIndexError,
+                            availableStorageMb = availableStorageMb,
+                            installedModelsMb = installedModelsMb,
+                            actionMessage = offlineActionMessage,
+                            onDownloadNeuralDirection = { src, tgt -> viewModel.downloadNeuralDirection(src, tgt) },
+                            onDownloadNeuralLanguage = { viewModel.downloadNeuralLanguage(it) },
+                            onDeleteNeuralLanguage = { viewModel.deleteNeuralLanguage(it) },
+                            onRefreshArgosIndex = { viewModel.refreshArgosIndex() },
+                            onStartOrResumeArgos = { viewModel.startOrResumeArgosDownload(it) },
+                            onPauseArgos = { viewModel.pauseArgosDownload(it) },
+                            onCancelArgos = { viewModel.cancelArgosDownload(it) },
+                            onDeleteArgos = { viewModel.deleteArgosPackage(it) },
+                            onImportArgosModel = { viewModel.importArgosModel(it) },
+                            onClearActionMessage = { viewModel.clearOfflineActionMessage() }
+                        )
+                    }
+
                     composable(ROUTE_MEMORY) {
                         TranslationMemoryScreen(
                             entries = memoryEntries,
                             totalCount = totalCachedCount,
+                            onAddGlossaryEntry = { src, tgt -> viewModel.addCustomGlossaryEntry(src, tgt) },
+                            onUpdateEntry = { id, text -> viewModel.updateMemoryEntry(id, text) },
                             onDeleteEntry = { viewModel.deleteMemoryEntry(it) },
                             onClearAll = { viewModel.clearAllMemory() }
                         )
@@ -337,7 +383,10 @@ fun GameTranslatorApp(viewModel: MainViewModel = viewModel()) {
                             onAutoLaunchChange = { viewModel.updateAutoLaunchGame(it) },
                             onAdaptiveThrottlingChange = { viewModel.updateAdaptiveThrottling(it) },
                             onShowOriginalHintChange = { viewModel.updateShowOriginalHint(it) },
-                            onLockOverlayChange = { viewModel.updateLockOverlayPosition(it) }
+                            onLockOverlayChange = { viewModel.updateLockOverlayPosition(it) },
+                            onGoogleFallbackChange = { viewModel.updateEnableGoogleFallback(it) },
+                            onSaveCustomApiConfig = { viewModel.saveCustomApiConfig(it) },
+                            onSyncProviderLanguages = { viewModel.syncProviderLanguages(it) }
                         )
                     }
                 }

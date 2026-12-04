@@ -9,6 +9,25 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+data class NormalizedRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    fun overlaps(nx: Float, ny: Float, nw: Float, nh: Float): Boolean {
+        val r = nx + nw
+        val b = ny + nh
+        return nx < right && r > left && ny < bottom && b > top
+    }
+
+    fun centerInside(nx: Float, ny: Float, nw: Float, nh: Float): Boolean {
+        val cx = nx + nw * 0.5f
+        val cy = ny + nh * 0.5f
+        return cx in left..right && cy in top..bottom
+    }
+}
+
 sealed interface FrameDiffResult {
     data object Unchanged : FrameDiffResult
     data object BlankProtectedFrame : FrameDiffResult
@@ -23,9 +42,9 @@ sealed interface FrameDiffResult {
 }
 
 /**
- * Reuses a single backing Bitmap and ROI Bitmap across frames and performs fast
- * 8x12 tile luma diffing directly on the ImageReader ByteBuffer so identical or
- * dark/protected frames skip Bitmap copies and OCR completely.
+ * Reuses a single backing Bitmap, row staging buffer, and ROI Bitmap across frames.
+ * Supports optional Focus Region cropping (to scan only dialogue boxes) and excludes
+ * the floating control pill from triggering false diffs.
  */
 class FrameDiffAnalyzer {
     companion object {
@@ -42,6 +61,8 @@ class FrameDiffAnalyzer {
     private var fullBitmap: Bitmap? = null
     private var fullBitmapWidth = 0
     private var fullBitmapHeight = 0
+    private var compactBuffer: ByteBuffer? = null
+    private var rowScratch: ByteArray? = null
 
     private var roiBitmap: Bitmap? = null
     private var roiCanvas: Canvas? = null
@@ -50,7 +71,12 @@ class FrameDiffAnalyzer {
 
     private var consecutiveMotionSkips = 0
 
-    fun analyzeAndExtract(image: Image, forceFullFrame: Boolean = false): FrameDiffResult {
+    fun analyzeAndExtract(
+        image: Image,
+        forceFullFrame: Boolean = false,
+        focusRectNorm: NormalizedRect? = null,
+        pillExclusionNorm: NormalizedRect? = null
+    ): FrameDiffResult {
         val width = image.width
         val height = image.height
         if (width <= 0 || height <= 0) return FrameDiffResult.Unchanged
@@ -60,7 +86,14 @@ class FrameDiffAnalyzer {
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
 
-        // 1. Sample 8x12 tile grid directly from ByteBuffer (0 allocations)
+        val tileW = (width / GRID_COLS).coerceAtLeast(1)
+        val tileH = (height / GRID_ROWS).coerceAtLeast(1)
+
+        val startCol = focusRectNorm?.let { (it.left * GRID_COLS).toInt().coerceIn(0, GRID_COLS - 1) } ?: 0
+        val endCol = focusRectNorm?.let { (it.right * GRID_COLS).toInt().coerceIn(startCol, GRID_COLS - 1) } ?: (GRID_COLS - 1)
+        val startRow = focusRectNorm?.let { (it.top * GRID_ROWS).toInt().coerceIn(0, GRID_ROWS - 1) } ?: 0
+        val endRow = focusRectNorm?.let { (it.bottom * GRID_ROWS).toInt().coerceIn(startRow, GRID_ROWS - 1) } ?: (GRID_ROWS - 1)
+
         var changedCount = 0
         var minCol = GRID_COLS
         var maxCol = -1
@@ -68,14 +101,24 @@ class FrameDiffAnalyzer {
         var maxRow = -1
         var minLuma = 255
         var maxLuma = 0
+        var activeTiles = 0
 
-        val tileW = (width / GRID_COLS).coerceAtLeast(1)
-        val tileH = (height / GRID_ROWS).coerceAtLeast(1)
-
-        for (r in 0 until GRID_ROWS) {
+        for (r in startRow..endRow) {
             val y1 = (r * tileH + tileH / 3).coerceIn(0, height - 1)
             val y2 = (r * tileH + (tileH * 2) / 3).coerceIn(0, height - 1)
-            for (c in 0 until GRID_COLS) {
+            val tileNormY = r.toFloat() / GRID_ROWS
+            val tileNormH = 1f / GRID_ROWS
+
+            for (c in startCol..endCol) {
+                val tileNormX = c.toFloat() / GRID_COLS
+                val tileNormW = 1f / GRID_COLS
+
+                // Skip diff sampling directly under our own floating control pill
+                if (pillExclusionNorm != null && pillExclusionNorm.centerInside(tileNormX, tileNormY, tileNormW, tileNormH)) {
+                    continue
+                }
+
+                activeTiles++
                 val x1 = (c * tileW + tileW / 3).coerceIn(0, width - 1)
                 val x2 = (c * tileW + (tileW * 2) / 3).coerceIn(0, width - 1)
 
@@ -99,8 +142,7 @@ class FrameDiffAnalyzer {
             }
         }
 
-        // Detect completely flat/black FLAG_SECURE protected buffers
-        if (maxLuma - minLuma <= 2 && maxLuma <= 8) {
+        if (activeTiles > 0 && maxLuma - minLuma <= 2 && maxLuma <= 8 && focusRectNorm == null) {
             return FrameDiffResult.BlankProtectedFrame
         }
 
@@ -109,23 +151,42 @@ class FrameDiffAnalyzer {
             return FrameDiffResult.Unchanged
         }
 
-        // Commit current signature
         System.arraycopy(currTileLuma, 0, prevTileLuma, 0, TILE_COUNT)
         val wasFirstFrame = !hasPreviousSignature
         hasPreviousSignature = true
 
-        // If >88% of screen changed abruptly during camera pan/cutscene, skip 1 frame to let text settle
-        if (!forceFullFrame && !wasFirstFrame && changedCount > (TILE_COUNT * 0.88f).toInt() && consecutiveMotionSkips < 1) {
+        if (!forceFullFrame && !wasFirstFrame && activeTiles > 6 && changedCount > (activeTiles * 0.90f).toInt() && consecutiveMotionSkips < 1) {
             consecutiveMotionSkips++
             return FrameDiffResult.RapidMotionCooldown
         }
         consecutiveMotionSkips = 0
 
-        // 2. Copy pixels into reusable fullFrameBitmap
         val backing = ensureFullBitmap(width, height, rowStride, pixelStride, buffer)
 
-        // 3. Extract padded changed region (ROI) if localized (< 65% of tiles)
-        if (forceFullFrame || wasFirstFrame || changedCount >= (TILE_COUNT * 0.65f).toInt()) {
+        // If user enabled a Focus Box, always crop tightly to that focus box
+        if (focusRectNorm != null) {
+            val cropLeft = (focusRectNorm.left * width).toInt().coerceIn(0, width - 32)
+            val cropTop = (focusRectNorm.top * height).toInt().coerceIn(0, height - 32)
+            val cropRight = (focusRectNorm.right * width).toInt().coerceIn(cropLeft + 32, width)
+            val cropBottom = (focusRectNorm.bottom * height).toInt().coerceIn(cropTop + 32, height)
+            val cropW = cropRight - cropLeft
+            val cropH = cropBottom - cropTop
+
+            val roi = ensureRoiBitmap(cropW, cropH)
+            srcRect.set(cropLeft, cropTop, cropRight, cropBottom)
+            dstRect.set(0, 0, cropW, cropH)
+            roiCanvas?.drawBitmap(backing, srcRect, dstRect, null)
+
+            return FrameDiffResult.ChangedRegion(
+                bitmap = roi,
+                normOffsetX = cropLeft.toFloat() / width.toFloat(),
+                normOffsetY = cropTop.toFloat() / height.toFloat(),
+                normScaleX = cropW.toFloat() / width.toFloat(),
+                normScaleY = cropH.toFloat() / height.toFloat()
+            )
+        }
+
+        if (forceFullFrame || wasFirstFrame || changedCount >= (TILE_COUNT * 0.65f).toInt() || maxCol < 0) {
             return FrameDiffResult.ChangedRegion(
                 bitmap = backing,
                 normOffsetX = 0f,
@@ -173,6 +234,8 @@ class FrameDiffAnalyzer {
         roiBitmap?.recycle()
         roiBitmap = null
         roiCanvas = null
+        compactBuffer = null
+        rowScratch = null
         hasPreviousSignature = false
     }
 
@@ -198,21 +261,48 @@ class FrameDiffAnalyzer {
         pixelStride: Int,
         buffer: ByteBuffer
     ): Bitmap {
-        val paddedWidth = (rowStride / pixelStride).coerceAtLeast(width)
         val existing = fullBitmap
-        val target = if (existing == null || existing.isRecycled || fullBitmapWidth != paddedWidth || fullBitmapHeight != height) {
+        val target = if (existing == null || existing.isRecycled || fullBitmapWidth != width || fullBitmapHeight != height) {
             existing?.recycle()
-            fullBitmapWidth = paddedWidth
+            fullBitmapWidth = width
             fullBitmapHeight = height
-            Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888).also {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
                 fullBitmap = it
             }
         } else {
             existing
         }
 
-        buffer.rewind()
-        target.copyPixelsFromBuffer(buffer)
+        val tightRowBytes = width * pixelStride
+        val neededTightBytes = tightRowBytes * height
+
+        if (rowStride == tightRowBytes && buffer.limit() >= neededTightBytes) {
+            buffer.rewind()
+            target.copyPixelsFromBuffer(buffer)
+            return target
+        }
+
+        val scratch = rowScratch?.takeIf { it.size >= tightRowBytes } ?: ByteArray(tightRowBytes).also {
+            rowScratch = it
+        }
+        val packed = compactBuffer?.takeIf { it.capacity() >= neededTightBytes }
+            ?: ByteBuffer.allocateDirect(neededTightBytes).also { compactBuffer = it }
+
+        packed.clear()
+        val dup = buffer.duplicate()
+        for (row in 0 until height) {
+            val rowPos = row * rowStride
+            if (rowPos >= dup.limit()) break
+            dup.position(rowPos)
+            val toRead = min(tightRowBytes, dup.remaining())
+            dup.get(scratch, 0, toRead)
+            packed.put(scratch, 0, toRead)
+            if (toRead < tightRowBytes) {
+                for (pad in toRead until tightRowBytes) packed.put(0)
+            }
+        }
+        packed.rewind()
+        target.copyPixelsFromBuffer(packed)
         return target
     }
 

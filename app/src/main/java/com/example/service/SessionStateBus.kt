@@ -1,5 +1,6 @@
 package com.example.service
 
+import com.example.capture.NormalizedRect
 import com.example.model.ConnectionStatus
 import com.example.model.LiveSessionMetrics
 import com.example.model.OverlayTranslationItem
@@ -14,6 +15,9 @@ import kotlinx.coroutines.flow.update
 
 sealed interface OverlayCommand {
     data class ManualTranslate(val text: String) : OverlayCommand
+    data class SetFocusRegion(val rect: NormalizedRect?) : OverlayCommand
+    data object ForceScan : OverlayCommand
+    data object ClearMemoryCache : OverlayCommand
     data object TogglePause : OverlayCommand
     data object ToggleVisibility : OverlayCommand
     data object StopService : OverlayCommand

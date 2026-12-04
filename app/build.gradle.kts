@@ -127,6 +127,8 @@ dependencies {
   // implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.play.services.mlkit.text.recognition)
+  implementation(libs.play.services.mlkit.language.id)
+  implementation(libs.mlkit.translate)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

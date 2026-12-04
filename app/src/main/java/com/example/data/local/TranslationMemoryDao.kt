@@ -19,23 +19,35 @@ interface TranslationMemoryDao {
 
     @Query(
         "SELECT * FROM translation_memory " +
-            "WHERE gamePackage = :gamePackage OR gamePackage = '' " +
+            "WHERE (gamePackage = :gamePackage OR gamePackage = '') " +
+            "AND targetLang = :targetLang " +
             "ORDER BY hitCount DESC LIMIT 400"
     )
-    suspend fun getPreloadEntries(gamePackage: String): List<TranslationMemoryEntity>
+    suspend fun getPreloadEntries(gamePackage: String, targetLang: String): List<TranslationMemoryEntity>
 
     @Query(
         "SELECT * FROM translation_memory " +
-            "WHERE normalizedKey = :normalizedKey AND (gamePackage = :gamePackage OR gamePackage = '') " +
+            "WHERE normalizedKey = :normalizedKey " +
+            "AND sourceLang = :sourceLang " +
+            "AND targetLang = :targetLang " +
+            "AND (gamePackage = :gamePackage OR gamePackage = '') " +
             "ORDER BY CASE WHEN gamePackage = :gamePackage THEN 0 ELSE 1 END LIMIT 1"
     )
-    suspend fun findExact(normalizedKey: String, gamePackage: String): TranslationMemoryEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(entry: TranslationMemoryEntity)
+    suspend fun findExact(
+        normalizedKey: String,
+        sourceLang: String,
+        targetLang: String,
+        gamePackage: String
+    ): TranslationMemoryEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entries: List<TranslationMemoryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSingle(entry: TranslationMemoryEntity)
+
+    @Query("UPDATE translation_memory SET translatedText = :newText, engineLabel = 'Custom Glossary', updatedAt = :timestamp WHERE id = :id")
+    suspend fun updateTranslationText(id: Long, newText: String, timestamp: Long = System.currentTimeMillis())
 
     @Query("UPDATE translation_memory SET hitCount = hitCount + 1, updatedAt = :timestamp WHERE id = :id")
     suspend fun incrementHit(id: Long, timestamp: Long = System.currentTimeMillis())

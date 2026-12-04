@@ -8,8 +8,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.CustomApiConfig
 import com.example.model.OverlayPositionMode
 import com.example.model.PerformanceMode
+import com.example.model.TranslationProviderId
 import com.example.model.TranslatorSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -30,6 +32,17 @@ class SettingsRepository(private val context: Context) {
         val LOCK_OVERLAY_POSITION = booleanPreferencesKey("lock_overlay_position")
         val LAST_SELECTED_PACKAGE = stringPreferencesKey("last_selected_package")
         val LAST_SELECTED_APP_NAME = stringPreferencesKey("last_selected_app_name")
+
+        val SOURCE_LANG = stringPreferencesKey("source_language_code")
+        val TARGET_LANG = stringPreferencesKey("target_language_code")
+        val PREFERRED_PROVIDER = stringPreferencesKey("preferred_provider")
+        val ENABLE_GOOGLE_FALLBACK = booleanPreferencesKey("enable_google_fallback")
+        val LIBRE_URL = stringPreferencesKey("libre_translate_url")
+        val LIBRE_KEY = stringPreferencesKey("libre_translate_api_key")
+        val CUSTOM_URL = stringPreferencesKey("custom_endpoint_url")
+        val CUSTOM_KEY = stringPreferencesKey("custom_api_key")
+        val MYMEMORY_EMAIL = stringPreferencesKey("mymemory_email")
+        val GOOGLE_CLOUD_KEY = stringPreferencesKey("google_cloud_api_key")
     }
 
     val settingsFlow: Flow<TranslatorSettings> = context.translatorDataStore.data.map { prefs ->
@@ -41,13 +54,27 @@ class SettingsRepository(private val context: Context) {
                 ?.let { runCatching { OverlayPositionMode.valueOf(it) }.getOrNull() }
                 ?: OverlayPositionMode.FOLLOW_ORIGINAL,
             fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 16f).coerceIn(12f, 28f),
-            backgroundOpacity = (prefs[Keys.BACKGROUND_OPACITY] ?: 0.78f).coerceIn(0.25f, 0.95f),
+            backgroundOpacity = (prefs[Keys.BACKGROUND_OPACITY] ?: 0.80f).coerceIn(0.25f, 0.95f),
             autoLaunchGame = prefs[Keys.AUTO_LAUNCH_GAME] ?: true,
             adaptiveThrottling = prefs[Keys.ADAPTIVE_THROTTLING] ?: true,
             showOriginalHint = prefs[Keys.SHOW_ORIGINAL_HINT] ?: false,
             lockOverlayPosition = prefs[Keys.LOCK_OVERLAY_POSITION] ?: false,
             lastSelectedPackage = prefs[Keys.LAST_SELECTED_PACKAGE] ?: "",
-            lastSelectedAppName = prefs[Keys.LAST_SELECTED_APP_NAME] ?: ""
+            lastSelectedAppName = prefs[Keys.LAST_SELECTED_APP_NAME] ?: "",
+            sourceLanguageCode = prefs[Keys.SOURCE_LANG] ?: "auto",
+            targetLanguageCode = prefs[Keys.TARGET_LANG] ?: "ar",
+            preferredProvider = prefs[Keys.PREFERRED_PROVIDER]
+                ?.let { runCatching { TranslationProviderId.valueOf(it) }.getOrNull() }
+                ?: TranslationProviderId.AUTO,
+            enableGoogleTranslateFallback = prefs[Keys.ENABLE_GOOGLE_FALLBACK] ?: true,
+            customApiConfig = CustomApiConfig(
+                libreTranslateUrl = prefs[Keys.LIBRE_URL] ?: "https://libretranslate.com",
+                libreTranslateApiKey = prefs[Keys.LIBRE_KEY] ?: "",
+                customEndpointUrl = prefs[Keys.CUSTOM_URL] ?: "",
+                customApiKey = prefs[Keys.CUSTOM_KEY] ?: "",
+                myMemoryEmail = prefs[Keys.MYMEMORY_EMAIL] ?: "",
+                googleCloudApiKey = prefs[Keys.GOOGLE_CLOUD_KEY] ?: ""
+            )
         )
     }
 
@@ -87,6 +114,32 @@ class SettingsRepository(private val context: Context) {
         context.translatorDataStore.edit {
             it[Keys.LAST_SELECTED_PACKAGE] = packageName
             it[Keys.LAST_SELECTED_APP_NAME] = appName
+        }
+    }
+
+    suspend fun updateLanguagePair(sourceCode: String, targetCode: String) {
+        context.translatorDataStore.edit {
+            it[Keys.SOURCE_LANG] = sourceCode
+            it[Keys.TARGET_LANG] = targetCode
+        }
+    }
+
+    suspend fun updatePreferredProvider(provider: TranslationProviderId) {
+        context.translatorDataStore.edit { it[Keys.PREFERRED_PROVIDER] = provider.name }
+    }
+
+    suspend fun updateEnableGoogleFallback(enabled: Boolean) {
+        context.translatorDataStore.edit { it[Keys.ENABLE_GOOGLE_FALLBACK] = enabled }
+    }
+
+    suspend fun updateCustomApiConfig(config: CustomApiConfig) {
+        context.translatorDataStore.edit {
+            it[Keys.LIBRE_URL] = config.libreTranslateUrl.trim()
+            it[Keys.LIBRE_KEY] = config.libreTranslateApiKey.trim()
+            it[Keys.CUSTOM_URL] = config.customEndpointUrl.trim()
+            it[Keys.CUSTOM_KEY] = config.customApiKey.trim()
+            it[Keys.MYMEMORY_EMAIL] = config.myMemoryEmail.trim()
+            it[Keys.GOOGLE_CLOUD_KEY] = config.googleCloudApiKey.trim()
         }
     }
 }

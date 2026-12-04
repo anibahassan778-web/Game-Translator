@@ -14,40 +14,55 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,20 +73,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.offline.NeuralModelState
+import com.example.data.offline.NeuralModelStatus
+import com.example.data.translation.LanguageCatalog
 import com.example.model.ConnectionStatus
+import com.example.model.GamePresetProfile
 import com.example.model.LiveSessionMetrics
 import com.example.model.PerformanceMode
 import com.example.model.ServiceStatus
+import com.example.model.SupportedLanguage
+import com.example.model.TranslationProviderId
 import com.example.model.TranslatorSettings
 import com.example.ui.LiveTestUiState
 import com.example.ui.components.AppIconImage
-import com.example.ui.components.ArabicTextSurface
 import com.example.ui.components.GameTranslatorLogo
+import com.example.ui.components.HudHeroContainer
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TranslatedTextSurface
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CyanSecondary
@@ -81,17 +104,26 @@ import com.example.ui.theme.EmeraldPrimary
 fun HomeScreen(
     settings: TranslatorSettings,
     metrics: LiveSessionMetrics,
+    languages: List<SupportedLanguage>,
+    neuralModelStates: Map<String, NeuralModelState>,
     selectedGameIcon: Drawable?,
     selectedGameCachedCount: Int,
     hasOverlayPermission: Boolean,
+    deviceRamGb: String,
     liveTestState: LiveTestUiState,
     onSelectGameClick: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
+    onLanguagePairSelected: (String, String) -> Unit,
+    onSwapLanguages: () -> Unit,
+    onProviderSelected: (TranslationProviderId) -> Unit,
+    onOpenOfflineManagerClick: () -> Unit,
+    onPresetSelected: (GamePresetProfile) -> Unit,
     onStartTranslationClick: () -> Unit,
     onStartFallbackOnlyClick: () -> Unit,
     onStopTranslationClick: () -> Unit,
     onTogglePauseClick: () -> Unit,
     onToggleVisibilityClick: () -> Unit,
+    onForceScanClick: () -> Unit,
     onPerformanceModeSelected: (PerformanceMode) -> Unit,
     onRunTestTranslation: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -99,6 +131,73 @@ fun HomeScreen(
     val isRunning = metrics.serviceStatus != ServiceStatus.STOPPED
     var samplePhrase by remember {
         mutableStateOf("Press [X] to parry Eldric's shadow strike (+45 XP)")
+    }
+    var pickingSourceLang by remember { mutableStateOf(false) }
+    var pickingTargetLang by remember { mutableStateOf(false) }
+    var pickingProvider by remember { mutableStateOf(false) }
+
+    val sourceLang = remember(settings.sourceLanguageCode, languages) {
+        LanguageCatalog.findByCode(settings.sourceLanguageCode)
+    }
+    val targetLang = remember(settings.targetLanguageCode, languages) {
+        LanguageCatalog.findByCode(settings.targetLanguageCode)
+    }
+
+    val isOfflineReady = remember(settings.sourceLanguageCode, settings.targetLanguageCode, neuralModelStates) {
+        val src = LanguageCatalog.normalizeLangCode(settings.sourceLanguageCode)
+        val tgt = LanguageCatalog.normalizeLangCode(settings.targetLanguageCode)
+        val tgtInstalled = neuralModelStates[tgt]?.status == NeuralModelStatus.INSTALLED
+        if (src == LanguageCatalog.AUTO_DETECT) {
+            tgtInstalled && neuralModelStates["en"]?.status == NeuralModelStatus.INSTALLED
+        } else if (src == tgt) {
+            true
+        } else {
+            val srcInstalled = neuralModelStates[src]?.status == NeuralModelStatus.INSTALLED
+            val needsEnHub = src != "en" && tgt != "en"
+            val hubInstalled = !needsEnHub || neuralModelStates["en"]?.status == NeuralModelStatus.INSTALLED
+            srcInstalled && tgtInstalled && hubInstalled
+        }
+    }
+
+    if (pickingSourceLang) {
+        LanguagePickerDialog(
+            title = "Select Source Language",
+            includeAutoDetect = true,
+            languages = languages,
+            selectedCode = settings.sourceLanguageCode,
+            neuralModelStates = neuralModelStates,
+            onSelect = { code ->
+                pickingSourceLang = false
+                onLanguagePairSelected(code, settings.targetLanguageCode)
+            },
+            onDismiss = { pickingSourceLang = false }
+        )
+    }
+
+    if (pickingTargetLang) {
+        LanguagePickerDialog(
+            title = "Select Target Language",
+            includeAutoDetect = false,
+            languages = languages,
+            selectedCode = settings.targetLanguageCode,
+            neuralModelStates = neuralModelStates,
+            onSelect = { code ->
+                pickingTargetLang = false
+                onLanguagePairSelected(settings.sourceLanguageCode, code)
+            },
+            onDismiss = { pickingTargetLang = false }
+        )
+    }
+
+    if (pickingProvider) {
+        ProviderPickerDialog(
+            selected = settings.preferredProvider,
+            onSelect = {
+                pickingProvider = false
+                onProviderSelected(it)
+            },
+            onDismiss = { pickingProvider = false }
+        )
     }
 
     Box(
@@ -109,45 +208,80 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 640.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Header with Logo + Live Engine Status
+            // 1. Tactical HUD Hero Header with Live Readiness Strip
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GameTranslatorLogo(size = 44.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Game Translator",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onBackground
+                HudHeroContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                GameTranslatorLogo(size = 46.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Game Translator",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "Zero-lag multi-engine & offline HUD",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            val pillColor = when (metrics.serviceStatus) {
+                                ServiceStatus.ACTIVE -> EmeraldPrimary
+                                ServiceStatus.PAUSED -> AmberWarning
+                                ServiceStatus.PROTECTED_FALLBACK -> AmberWarning
+                                ServiceStatus.ERROR -> CrimsonError
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            StatusPill(
+                                label = metrics.serviceStatus.label,
+                                accentColor = pillColor,
+                                pulsing = metrics.serviceStatus == ServiceStatus.ACTIVE
                             )
-                            Text(
-                                text = "Zero-lag real-time overlay",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReadinessChip(
+                                icon = Icons.Rounded.Layers,
+                                text = if (hasOverlayPermission) "Overlay Ready" else "Grant Overlay",
+                                accent = if (hasOverlayPermission) EmeraldPrimary else AmberWarning,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ReadinessChip(
+                                icon = if (isOfflineReady) Icons.Rounded.OfflinePin else Icons.Rounded.Hub,
+                                text = if (isOfflineReady) "Offline Ready" else settings.preferredProvider.shortLabel,
+                                accent = if (isOfflineReady) EmeraldPrimary else CyanSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ReadinessChip(
+                                icon = Icons.Rounded.Memory,
+                                text = deviceRamGb,
+                                accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(0.75f)
                             )
                         }
                     }
-
-                    val pillColor = when (metrics.serviceStatus) {
-                        ServiceStatus.ACTIVE -> EmeraldPrimary
-                        ServiceStatus.PAUSED -> AmberWarning
-                        ServiceStatus.PROTECTED_FALLBACK -> AmberWarning
-                        ServiceStatus.ERROR -> CrimsonError
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    StatusPill(label = metrics.serviceStatus.label, accentColor = pillColor)
                 }
             }
 
-            // 2. Overlay Permission Prompt (if not yet granted)
+            // 2. Overlay Permission Prompt
             if (!hasOverlayPermission) {
                 item {
                     Card(
@@ -176,7 +310,7 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
-                                    text = "Grant floating window permission so Arabic subtitles appear above your game.",
+                                    text = "Grant floating window permission so translated subtitles appear above your game.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -193,7 +327,7 @@ fun HomeScreen(
                 }
             }
 
-            // 3. Selected Game Card
+            // 3. Target Game, Language Pair & Provider Card
             item {
                 Card(
                     colors = CardDefaults.cardColors(
@@ -202,14 +336,17 @@ fun HomeScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = MaterialTheme.shapes.large
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "TARGET GAME",
+                                text = "TARGET GAME & LANGUAGES",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = EmeraldPrimary
                             )
@@ -221,7 +358,6 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -231,7 +367,7 @@ fun HomeScreen(
                                 AppIconImage(
                                     drawable = selectedGameIcon,
                                     contentDescription = settings.lastSelectedAppName,
-                                    size = 52.dp
+                                    size = 50.dp
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -252,7 +388,7 @@ fun HomeScreen(
                             } else {
                                 Box(
                                     modifier = Modifier
-                                        .size(52.dp)
+                                        .size(50.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                     contentAlignment = Alignment.Center
@@ -266,11 +402,11 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "No Game Selected",
+                                        text = "Any Active Screen",
                                         style = MaterialTheme.typography.titleLarge
                                     )
                                     Text(
-                                        text = "Pick an installed game or translate any screen",
+                                        text = "Pick an installed game or translate directly",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -282,62 +418,164 @@ fun HomeScreen(
                                 onClick = onSelectGameClick,
                                 modifier = Modifier.testTag("select_game_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SwapHoriz,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (settings.lastSelectedPackage.isBlank()) "Select" else "Change")
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Language Pair Strip
+                        // Interactive Source <-> Target Language Picker Strip
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Translate,
-                                        contentDescription = null,
-                                        tint = CyanSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "English",
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                        contentDescription = "to",
-                                        tint = EmeraldPrimary,
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
                                         modifier = Modifier
-                                            .padding(horizontal = 8.dp)
-                                            .size(18.dp)
-                                    )
-                                    Text(
-                                        text = "العربية (Arabic)",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = EmeraldPrimary
-                                    )
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { pickingSourceLang = true }
+                                            .testTag("source_language_button"),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                            Text(
+                                                text = "FROM",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CyanSecondary
+                                            )
+                                            Text(
+                                                text = sourceLang?.nativeName ?: settings.sourceLanguageCode.uppercase(),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = sourceLang?.englishName ?: "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = onSwapLanguages,
+                                        enabled = settings.sourceLanguageCode != LanguageCatalog.AUTO_DETECT,
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .size(48.dp)
+                                            .testTag("swap_languages_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapHoriz,
+                                            contentDescription = "Swap source and target languages",
+                                            tint = if (settings.sourceLanguageCode == LanguageCatalog.AUTO_DETECT) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                            } else {
+                                                EmeraldPrimary
+                                            }
+                                        )
+                                    }
+
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { pickingTargetLang = true }
+                                            .testTag("target_language_button"),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                            Text(
+                                                text = "TO",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldPrimary
+                                            )
+                                            Text(
+                                                text = targetLang?.nativeName ?: settings.targetLanguageCode.uppercase(),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = EmeraldPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = targetLang?.englishName ?: "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
-                                Text(
-                                    text = "Gaming Context",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { pickingProvider = true }
+                                            .padding(vertical = 4.dp, horizontal = 4.dp)
+                                            .testTag("provider_selector_button"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Hub,
+                                            contentDescription = "Translation engine",
+                                            tint = CyanSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Column {
+                                            Text(
+                                                text = "Engine: ${settings.preferredProvider.shortLabel}",
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                            Text(
+                                                text = "Tap to switch provider",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = onOpenOfflineManagerClick,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("offline_status_pill_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isOfflineReady) {
+                                                Icons.Rounded.OfflinePin
+                                            } else {
+                                                Icons.Rounded.DownloadForOffline
+                                            },
+                                            contentDescription = null,
+                                            tint = if (isOfflineReady) EmeraldPrimary else AmberWarning,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isOfflineReady) "Offline Ready" else "Get Offline Model",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -399,12 +637,66 @@ fun HomeScreen(
                         metrics = metrics,
                         onTogglePause = onTogglePauseClick,
                         onToggleVisibility = onToggleVisibilityClick,
+                        onForceScan = onForceScanClick,
                         onStop = onStopTranslationClick
                     )
                 }
             }
 
-            // 5. Performance Mode Selector
+            // 5. 1-Tap Genre Presets
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "1-TAP GAME GENRE PRESETS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanSecondary
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(GamePresetProfile.entries) { preset ->
+                            val isActive = settings.performanceMode == preset.performanceMode &&
+                                settings.overlayPositionMode == preset.positionMode &&
+                                kotlin.math.abs(settings.fontSizeSp - preset.fontSizeSp) < 0.6f
+                            Surface(
+                                modifier = Modifier
+                                    .width(172.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onPresetSelected(preset) }
+                                    .testTag("preset_${preset.name}"),
+                                color = if (isActive) {
+                                    EmeraldPrimary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                border = BorderStroke(
+                                    width = if (isActive) 1.5.dp else 1.dp,
+                                    color = if (isActive) EmeraldPrimary else MaterialTheme.colorScheme.outline
+                                ),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = preset.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isActive) EmeraldPrimary else MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = preset.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Performance Mode Selector
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -485,7 +777,7 @@ fun HomeScreen(
                 }
             }
 
-            // 6. Live Game Dialogue Translation Verifier (real Firebase AI Logic + Arabic RTL rendering)
+            // 7. Live Multi-Engine & Rendering Test
             item {
                 Card(
                     colors = CardDefaults.cardColors(
@@ -498,15 +790,26 @@ fun HomeScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "LIVE ENGINE & ARABIC RENDERING TEST",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CyanSecondary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "LIVE ENGINE & SCRIPT TEST",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanSecondary
+                            )
+                            Text(
+                                text = "${sourceLang?.code?.uppercase() ?: "AUTO"} → ${targetLang?.code?.uppercase() ?: "AR"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldPrimary
+                            )
+                        }
                         OutlinedTextField(
                             value = samplePhrase,
                             onValueChange = { samplePhrase = it },
-                            label = { Text("Sample English game dialogue or UI text") },
+                            label = { Text("Sample game dialogue or UI text") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("test_phrase_input"),
@@ -534,20 +837,39 @@ fun HomeScreen(
 
                         when (liveTestState) {
                             is LiveTestUiState.Success -> {
-                                ArabicTextSurface(
-                                    arabicText = liveTestState.arabicText,
+                                TranslatedTextSurface(
+                                    translatedText = liveTestState.translatedText,
+                                    isRtl = liveTestState.isRtl,
                                     fontSizeSp = settings.fontSizeSp,
                                     backgroundOpacity = settings.backgroundOpacity
                                 )
-                                Text(
-                                    text = if (liveTestState.fromCache) {
-                                        "Resolved from Translation Memory (< 1ms)"
-                                    } else {
-                                        "Translated via Firebase AI Logic in ${liveTestState.latencyMs}ms"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = EmeraldPrimary
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (liveTestState.isOffline) {
+                                            Icons.Rounded.OfflinePin
+                                        } else {
+                                            Icons.Rounded.CloudDone
+                                        },
+                                        contentDescription = null,
+                                        tint = EmeraldPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            liveTestState.fromCache ->
+                                                "Translation Memory (${liveTestState.engineLabel}) · ${liveTestState.latencyMs}ms"
+                                            liveTestState.isOffline ->
+                                                "Offline via ${liveTestState.engineLabel} · ${liveTestState.latencyMs}ms"
+                                            else ->
+                                                "Online via ${liveTestState.engineLabel} · ${liveTestState.latencyMs}ms"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldPrimary
+                                    )
+                                }
                             }
                             is LiveTestUiState.Error -> {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -575,10 +897,234 @@ fun HomeScreen(
 }
 
 @Composable
+private fun ReadinessChip(
+    icon: ImageVector,
+    text: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = accent.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun LanguagePickerDialog(
+    title: String,
+    includeAutoDetect: Boolean,
+    languages: List<SupportedLanguage>,
+    selectedCode: String,
+    neuralModelStates: Map<String, NeuralModelState>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, languages) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) languages
+        else languages.filter {
+            it.englishName.lowercase().contains(q) ||
+                it.nativeName.lowercase().contains(q) ||
+                it.code.lowercase().contains(q)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search 59+ languages...") },
+                    leadingIcon = {
+                        Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                ) {
+                    if (includeAutoDetect && query.isBlank()) {
+                        item {
+                            val selected = selectedCode == LanguageCatalog.AUTO_DETECT
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSelect(LanguageCatalog.AUTO_DETECT) }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CyanSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Auto Detect",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (selected) EmeraldPrimary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Instant Unicode script + ML Kit ID",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = EmeraldPrimary
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        }
+                    }
+
+                    items(filtered, key = { it.code }) { lang ->
+                        val selected = LanguageCatalog.normalizeLangCode(selectedCode) == lang.code
+                        val offlineInstalled = neuralModelStates[lang.code]?.status == NeuralModelStatus.INSTALLED
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelect(lang.code) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${lang.nativeName} (${lang.code.uppercase()})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (selected) EmeraldPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = lang.englishName + if (lang.isRtl) " · RTL" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (offlineInstalled) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OfflinePin,
+                                    contentDescription = "Offline model installed",
+                                    tint = EmeraldPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = EmeraldPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun ProviderPickerDialog(
+    selected: TranslationProviderId,
+    onSelect: (TranslationProviderId) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select Translation Engine") },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(TranslationProviderId.entries) { provider ->
+                    val isSelected = provider == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(provider) }
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = { onSelect(provider) }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column {
+                            Text(
+                                text = provider.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isSelected) EmeraldPrimary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = provider.quotaDisclosure,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
 private fun LiveSessionCard(
     metrics: LiveSessionMetrics,
     onTogglePause: () -> Unit,
     onToggleVisibility: () -> Unit,
+    onForceScan: () -> Unit,
     onStop: () -> Unit
 ) {
     Card(
@@ -600,15 +1146,26 @@ private fun LiveSessionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "LIVE SESSION TELEMETRY",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = EmeraldPrimary
-                )
+                Column {
+                    Text(
+                        text = "LIVE SESSION TELEMETRY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldPrimary
+                    )
+                    Text(
+                        text = "Engine: ${metrics.activeEngineLabel} · ${metrics.activeSourceLang.uppercase()} → ${metrics.activeTargetLang.uppercase()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     text = metrics.connectionStatus.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (metrics.connectionStatus == ConnectionStatus.ERROR) CrimsonError else CyanSecondary
+                    color = when (metrics.connectionStatus) {
+                        ConnectionStatus.ERROR, ConnectionStatus.OFFLINE_NO_MODEL -> CrimsonError
+                        ConnectionStatus.OFFLINE_LOCAL -> EmeraldPrimary
+                        else -> CyanSecondary
+                    }
                 )
             }
 
@@ -618,20 +1175,29 @@ private fun LiveSessionCard(
             ) {
                 TelemetryMetricTile("OCR", "${metrics.ocrLatencyMs}ms", Modifier.weight(1f))
                 TelemetryMetricTile("Translate", "${metrics.translationLatencyMs}ms", Modifier.weight(1f))
-                TelemetryMetricTile("Cache Hits", "${metrics.cacheHits}", Modifier.weight(1f))
-                TelemetryMetricTile("Skipped", "${metrics.skippedIdenticalFrames}", Modifier.weight(1f))
+                TelemetryMetricTile("Offline", "${metrics.offlineTranslations}", Modifier.weight(1f))
+                TelemetryMetricTile("Cached", "${metrics.cacheHits}", Modifier.weight(1f))
             }
 
-            AnimatedVisibility(visible = metrics.isThermalThrottled || metrics.isLowMemoryThrottled || metrics.isFallbackMode) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnimatedVisibility(
+                visible = metrics.lastUsedOffline || metrics.focusRegionEnabled ||
+                    metrics.isThermalThrottled || metrics.isLowMemoryThrottled || metrics.isFallbackMode
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (metrics.lastUsedOffline) {
+                        item { StatusPill("Offline Local", EmeraldPrimary) }
+                    }
+                    if (metrics.focusRegionEnabled) {
+                        item { StatusPill("Focus Box Active", CyanSecondary) }
+                    }
                     if (metrics.isFallbackMode) {
-                        StatusPill("Protected Fallback Mode", AmberWarning)
+                        item { StatusPill("Protected Fallback", AmberWarning) }
                     }
                     if (metrics.isThermalThrottled) {
-                        StatusPill("Thermal Throttle (${metrics.effectiveIntervalMs}ms)", AmberWarning)
+                        item { StatusPill("Thermal (${metrics.effectiveIntervalMs}ms)", AmberWarning) }
                     }
                     if (metrics.isLowMemoryThrottled) {
-                        StatusPill("Low-RAM Saver", CyanSecondary)
+                        item { StatusPill("Low-RAM Saver", CyanSecondary) }
                     }
                 }
             }
@@ -650,6 +1216,7 @@ private fun LiveSessionCard(
             ) {
                 FilledTonalButton(
                     onClick = onTogglePause,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -657,14 +1224,16 @@ private fun LiveSessionCard(
                 ) {
                     Icon(
                         imageVector = if (metrics.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = null
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (metrics.isPaused) "Resume" else "Pause")
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (metrics.isPaused) "Resume" else "Pause", maxLines = 1)
                 }
 
                 FilledTonalButton(
                     onClick = onToggleVisibility,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -672,23 +1241,46 @@ private fun LiveSessionCard(
                 ) {
                     Icon(
                         imageVector = if (metrics.overlayVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = null
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (metrics.overlayVisible) "Hide" else "Show")
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (metrics.overlayVisible) "Hide" else "Show", maxLines = 1)
+                }
+
+                FilledTonalButton(
+                    onClick = onForceScan,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .height(48.dp)
+                        .testTag("force_scan_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Scan screen now",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Scan", maxLines = 1)
                 }
 
                 Button(
                     onClick = onStop,
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.9f)
                         .height(48.dp)
                         .testTag("stop_translation_button")
                 ) {
-                    Icon(imageVector = Icons.Rounded.Stop, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stop")
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Stop", maxLines = 1)
                 }
             }
         }

@@ -30,8 +30,10 @@ import com.example.capture.DevicePerformanceMonitor
 import com.example.capture.FrameDiffAnalyzer
 import com.example.capture.FrameDiffResult
 import com.example.capture.GameOcrProcessor
+import com.example.capture.NormalizedRect
 import com.example.data.local.AppDatabase
 import com.example.data.local.SettingsRepository
+import com.example.data.translation.ArabicTextFormatter
 import com.example.data.translation.GameTranslationEngine
 import com.example.data.translation.TranslationInput
 import com.example.model.ConnectionStatus
@@ -90,6 +92,13 @@ class TranslationForegroundService : Service() {
     private var isFallbackMode = false
     private var consecutiveBlankFrames = 0
     private var lastRecognizedKeys: List<String> = emptyList()
+    private var lastFailedRetryAtMs = 0L
+    @Volatile
+    private var focusRegionNorm: NormalizedRect? = null
+    @Volatile
+    private var forceScanRequested = false
+    @Volatile
+    private var activeRenderedKeys: Set<String> = emptySet()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -153,7 +162,7 @@ class TranslationForegroundService : Service() {
 
         serviceScope.launch {
             currentSettings = settingsRepo.settingsFlow.first()
-            translationEngine.preloadForGame(activeGamePackage)
+            translationEngine.preloadForGame(activeGamePackage, currentSettings.targetLanguageCode)
             attachOverlayIfNeeded()
 
             if (fallbackOnly) {
@@ -210,8 +219,8 @@ class TranslationForegroundService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Game Translator Active")
             .setContentText(
-                if (activeGameName.isNotBlank()) "Translating $activeGameName (EN → AR)"
-                else "Real-time English to Arabic overlay"
+                if (activeGameName.isNotBlank()) "Translating $activeGameName"
+                else "Real-time floating game overlay"
             )
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(openAppIntent)
@@ -248,6 +257,18 @@ class TranslationForegroundService : Service() {
             },
             onManualTranslateRequested = { manualText ->
                 translateManualSnippet(manualText)
+            },
+            onFocusRegionChanged = { rect ->
+                focusRegionNorm = rect
+                frameDiffAnalyzer.resetSignature()
+                lastRecognizedKeys = emptyList()
+                forceScanRequested = rect != null
+                SessionStateBus.update { it.copy(focusRegionEnabled = rect != null) }
+            },
+            onForceScanRequested = {
+                frameDiffAnalyzer.resetSignature()
+                lastRecognizedKeys = emptyList()
+                forceScanRequested = true
             }
         )
         controller.attach(currentSettings)
@@ -258,6 +279,7 @@ class TranslationForegroundService : Service() {
         releaseCaptureResources()
         isFallbackMode = false
         consecutiveBlankFrames = 0
+        lastRecognizedKeys = emptyList()
 
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = try {
@@ -316,11 +338,20 @@ class TranslationForegroundService : Service() {
                 connectionStatus = ConnectionStatus.READY,
                 activeGamePackage = activeGamePackage,
                 activeGameName = activeGameName,
+                activeSourceLang = currentSettings.sourceLanguageCode,
+                activeTargetLang = currentSettings.targetLanguageCode,
                 isFallbackMode = false,
                 lastErrorMessage = null
             )
         }
-        overlayController?.updateStatus(ServiceStatus.ACTIVE, ConnectionStatus.READY, isOverlayVisible, isPaused)
+        overlayController?.updateStatus(
+            serviceStatus = ServiceStatus.ACTIVE,
+            connectionStatus = ConnectionStatus.READY,
+            overlayVisible = isOverlayVisible,
+            paused = isPaused,
+            targetLangCode = currentSettings.targetLanguageCode,
+            errorMessage = null
+        )
 
         processingJob?.cancel()
         processingJob = serviceScope.launch(Dispatchers.Default) {
@@ -364,8 +395,22 @@ class TranslationForegroundService : Service() {
             null
         } ?: return
 
+        val forceScanNow = forceScanRequested
+        if (forceScanNow) forceScanRequested = false
+        val forceAfterError = forceScanNow || (lastRecognizedKeys.isEmpty() &&
+            (System.currentTimeMillis() - lastFailedRetryAtMs > 2500L))
+        val pillRect = overlayController?.getControlPillNormRect()
+
         val diffResult: FrameDiffResult = try {
-            frameDiffAnalyzer.analyzeAndExtract(image)
+            frameDiffAnalyzer.analyzeAndExtract(
+                image = image,
+                forceFullFrame = forceAfterError,
+                focusRectNorm = focusRegionNorm,
+                pillExclusionNorm = pillRect
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Frame diff analysis error", e)
+            FrameDiffResult.Unchanged
         } finally {
             image.close()
         }
@@ -397,7 +442,9 @@ class TranslationForegroundService : Service() {
                         normOffsetY = diffResult.normOffsetY,
                         normScaleX = diffResult.normScaleX,
                         normScaleY = diffResult.normScaleY,
-                        maxRegions = currentSettings.performanceMode.maxRegionsPerFrame
+                        maxRegions = currentSettings.performanceMode.maxRegionsPerFrame,
+                        controlPillRect = pillRect,
+                        ignoredOverlayKeys = activeRenderedKeys
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -416,7 +463,6 @@ class TranslationForegroundService : Service() {
                     SessionStateBus.update { it.copy(ocrLatencyMs = ocrElapsed) }
                     return
                 }
-                lastRecognizedKeys = normalizedKeys
 
                 SessionStateBus.update {
                     it.copy(
@@ -426,16 +472,19 @@ class TranslationForegroundService : Service() {
                 }
                 serviceScope.launch(Dispatchers.Main.immediate) {
                     overlayController?.updateStatus(
-                        ServiceStatus.ACTIVE,
-                        ConnectionStatus.TRANSLATING,
-                        isOverlayVisible,
-                        isPaused
+                        serviceStatus = ServiceStatus.ACTIVE,
+                        connectionStatus = ConnectionStatus.TRANSLATING,
+                        overlayVisible = isOverlayVisible,
+                        paused = isPaused,
+                        targetLangCode = currentSettings.targetLanguageCode,
+                        errorMessage = null
                     )
                 }
 
                 val inputs = regions.map { TranslationInput(it.id, it.text) }
                 val outcome = translationEngine.translateBatch(
                     inputs = inputs,
+                    settings = currentSettings,
                     gamePackage = activeGamePackage,
                     gameName = activeGameName
                 )
@@ -445,32 +494,50 @@ class TranslationForegroundService : Service() {
                     OverlayTranslationItem(
                         id = region.id,
                         sourceText = region.text,
-                        arabicText = tr.arabicText,
+                        translatedText = tr.translatedText,
                         normX = region.normX,
                         normY = region.normY,
                         normWidth = region.normWidth,
                         normHeight = region.normHeight,
-                        fromCache = tr.fromCache
+                        fromCache = tr.fromCache,
+                        isRtl = tr.isRtl,
+                        engineLabel = tr.engineLabel
                     )
+                }
+
+                // Critical fix: Only lock deduplication keys when translation succeeded!
+                if (overlayItems.isNotEmpty()) {
+                    lastRecognizedKeys = normalizedKeys
+                    activeRenderedKeys = overlayItems.map { ArabicTextFormatter.normalizeSourceKey(it.translatedText) }.toSet()
+                } else {
+                    lastRecognizedKeys = emptyList()
+                    lastFailedRetryAtMs = System.currentTimeMillis()
                 }
 
                 SessionStateBus.update {
                     it.copy(
                         connectionStatus = outcome.status,
+                        activeEngineLabel = outcome.engineLabel,
+                        lastUsedOffline = outcome.usedOffline,
+                        activeSourceLang = outcome.detectedSourceLang ?: currentSettings.sourceLanguageCode,
+                        activeTargetLang = currentSettings.targetLanguageCode,
                         translationLatencyMs = outcome.latencyMs,
                         cacheHits = it.cacheHits + outcome.cacheHits,
                         cloudTranslations = it.cloudTranslations + outcome.cloudCount,
+                        offlineTranslations = it.offlineTranslations + outcome.offlineCount,
                         lastErrorMessage = outcome.errorMessage,
-                        activeTranslations = overlayItems
+                        activeTranslations = if (overlayItems.isNotEmpty()) overlayItems else it.activeTranslations
                     )
                 }
 
                 serviceScope.launch(Dispatchers.Main.immediate) {
                     overlayController?.updateStatus(
-                        if (isFallbackMode) ServiceStatus.PROTECTED_FALLBACK else ServiceStatus.ACTIVE,
-                        outcome.status,
-                        isOverlayVisible,
-                        isPaused
+                        serviceStatus = if (isFallbackMode) ServiceStatus.PROTECTED_FALLBACK else ServiceStatus.ACTIVE,
+                        connectionStatus = outcome.status,
+                        overlayVisible = isOverlayVisible,
+                        paused = isPaused,
+                        targetLangCode = currentSettings.targetLanguageCode,
+                        errorMessage = outcome.errorMessage
                     )
                     if (overlayItems.isNotEmpty()) {
                         overlayController?.renderTranslations(overlayItems)
@@ -483,13 +550,16 @@ class TranslationForegroundService : Service() {
     private fun translateManualSnippet(rawText: String) {
         serviceScope.launch {
             overlayController?.updateStatus(
-                if (isFallbackMode) ServiceStatus.PROTECTED_FALLBACK else ServiceStatus.ACTIVE,
-                ConnectionStatus.TRANSLATING,
-                isOverlayVisible,
-                isPaused
+                serviceStatus = if (isFallbackMode) ServiceStatus.PROTECTED_FALLBACK else ServiceStatus.ACTIVE,
+                connectionStatus = ConnectionStatus.TRANSLATING,
+                overlayVisible = isOverlayVisible,
+                paused = isPaused,
+                targetLangCode = currentSettings.targetLanguageCode,
+                errorMessage = null
             )
             val outcome = translationEngine.translateBatch(
                 inputs = listOf(TranslationInput("manual", rawText)),
+                settings = currentSettings,
                 gamePackage = activeGamePackage,
                 gameName = activeGameName
             )
@@ -498,20 +568,25 @@ class TranslationForegroundService : Service() {
                 val item = OverlayTranslationItem(
                     id = "manual",
                     sourceText = result.sourceText,
-                    arabicText = result.arabicText,
+                    translatedText = result.translatedText,
                     normX = 0.1f,
                     normY = 0.72f,
                     normWidth = 0.8f,
                     normHeight = 0.1f,
-                    fromCache = result.fromCache
+                    fromCache = result.fromCache,
+                    isRtl = result.isRtl,
+                    engineLabel = result.engineLabel
                 )
                 val items = listOf(item)
                 SessionStateBus.update {
                     it.copy(
                         connectionStatus = outcome.status,
+                        activeEngineLabel = outcome.engineLabel,
+                        lastUsedOffline = outcome.usedOffline,
                         translationLatencyMs = outcome.latencyMs,
                         cacheHits = it.cacheHits + outcome.cacheHits,
                         cloudTranslations = it.cloudTranslations + outcome.cloudCount,
+                        offlineTranslations = it.offlineTranslations + outcome.offlineCount,
                         lastErrorMessage = outcome.errorMessage,
                         activeTranslations = items
                     )
@@ -526,10 +601,12 @@ class TranslationForegroundService : Service() {
                 }
             }
             overlayController?.updateStatus(
-                if (isFallbackMode) ServiceStatus.PROTECTED_FALLBACK else ServiceStatus.ACTIVE,
-                outcome.status,
-                isOverlayVisible,
-                isPaused
+                serviceStatus = if (isFallbackMode) ServiceStatus.PROTECTED_FALLBACK else ServiceStatus.ACTIVE,
+                connectionStatus = outcome.status,
+                overlayVisible = isOverlayVisible,
+                paused = isPaused,
+                targetLangCode = currentSettings.targetLanguageCode,
+                errorMessage = outcome.errorMessage
             )
         }
     }
@@ -547,34 +624,48 @@ class TranslationForegroundService : Service() {
         }
         serviceScope.launch(Dispatchers.Main.immediate) {
             overlayController?.updateStatus(
-                ServiceStatus.PROTECTED_FALLBACK,
-                ConnectionStatus.READY,
-                isOverlayVisible,
-                isPaused
+                serviceStatus = ServiceStatus.PROTECTED_FALLBACK,
+                connectionStatus = ConnectionStatus.READY,
+                overlayVisible = isOverlayVisible,
+                paused = isPaused,
+                targetLangCode = currentSettings.targetLanguageCode,
+                errorMessage = reason
             )
         }
     }
 
     private fun togglePause() {
         isPaused = !isPaused
-        if (!isPaused) frameDiffAnalyzer.resetSignature()
+        if (!isPaused) {
+            frameDiffAnalyzer.resetSignature()
+            lastRecognizedKeys = emptyList()
+        }
         val status = when {
             isPaused -> ServiceStatus.PAUSED
             isFallbackMode -> ServiceStatus.PROTECTED_FALLBACK
             else -> ServiceStatus.ACTIVE
         }
         SessionStateBus.update { it.copy(serviceStatus = status, isPaused = isPaused) }
-        overlayController?.updateStatus(status, SessionStateBus.metrics.value.connectionStatus, isOverlayVisible, isPaused)
+        overlayController?.updateStatus(
+            serviceStatus = status,
+            connectionStatus = SessionStateBus.metrics.value.connectionStatus,
+            overlayVisible = isOverlayVisible,
+            paused = isPaused,
+            targetLangCode = currentSettings.targetLanguageCode,
+            errorMessage = SessionStateBus.metrics.value.lastErrorMessage
+        )
     }
 
     private fun toggleVisibility() {
         isOverlayVisible = !isOverlayVisible
         SessionStateBus.update { it.copy(overlayVisible = isOverlayVisible) }
         overlayController?.updateStatus(
-            SessionStateBus.metrics.value.serviceStatus,
-            SessionStateBus.metrics.value.connectionStatus,
-            isOverlayVisible,
-            isPaused
+            serviceStatus = SessionStateBus.metrics.value.serviceStatus,
+            connectionStatus = SessionStateBus.metrics.value.connectionStatus,
+            overlayVisible = isOverlayVisible,
+            paused = isPaused,
+            targetLangCode = currentSettings.targetLanguageCode,
+            errorMessage = SessionStateBus.metrics.value.lastErrorMessage
         )
     }
 
@@ -582,8 +673,15 @@ class TranslationForegroundService : Service() {
         serviceScope.launch {
             settingsRepo.settingsFlow.collect { newSettings ->
                 val modeChanged = currentSettings.performanceMode != newSettings.performanceMode
+                val langChanged = currentSettings.sourceLanguageCode != newSettings.sourceLanguageCode ||
+                    currentSettings.targetLanguageCode != newSettings.targetLanguageCode ||
+                    currentSettings.preferredProvider != newSettings.preferredProvider
                 currentSettings = newSettings
                 overlayController?.applySettings(newSettings)
+                if (langChanged) {
+                    lastRecognizedKeys = emptyList()
+                    frameDiffAnalyzer.resetSignature()
+                }
                 if (modeChanged && mediaProjection != null && !isFallbackMode) {
                     setupVirtualDisplayAndStartLoop()
                 }
@@ -593,6 +691,21 @@ class TranslationForegroundService : Service() {
             SessionStateBus.commands.collect { cmd ->
                 when (cmd) {
                     is OverlayCommand.ManualTranslate -> translateManualSnippet(cmd.text)
+                    is OverlayCommand.SetFocusRegion -> {
+                        focusRegionNorm = cmd.rect
+                        frameDiffAnalyzer.resetSignature()
+                        lastRecognizedKeys = emptyList()
+                        SessionStateBus.update { it.copy(focusRegionEnabled = cmd.rect != null) }
+                    }
+                    OverlayCommand.ForceScan -> {
+                        frameDiffAnalyzer.resetSignature()
+                        lastRecognizedKeys = emptyList()
+                        forceScanRequested = true
+                    }
+                    OverlayCommand.ClearMemoryCache -> {
+                        translationEngine.clearL1Cache()
+                        lastRecognizedKeys = emptyList()
+                    }
                     OverlayCommand.TogglePause -> togglePause()
                     OverlayCommand.ToggleVisibility -> toggleVisibility()
                     OverlayCommand.StopService -> stopSelfCleanly()
@@ -619,6 +732,7 @@ class TranslationForegroundService : Service() {
         releaseCaptureResources()
         frameDiffAnalyzer.release()
         ocrProcessor.release()
+        translationEngine.offlineModelManager.releaseUnusedModels()
         overlayController?.destroy()
         overlayController = null
         SessionStateBus.resetToStopped()
@@ -632,6 +746,7 @@ class TranslationForegroundService : Service() {
         releaseCaptureResources()
         frameDiffAnalyzer.release()
         ocrProcessor.release()
+        translationEngine.offlineModelManager.releaseUnusedModels()
         overlayController?.destroy()
         overlayController = null
         SessionStateBus.resetToStopped()
